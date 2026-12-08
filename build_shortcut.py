@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-构建并签名《万能去水印下载_v1.6》Apple 快捷指令 (.shortcut)
+构建并签名《万能去水印下载_v1.7》Apple 快捷指令 (.shortcut)
 支持：抖音、小红书、快手、B站、微博、Instagram、X (Twitter)、TikTok、YouTube 等全球主流平台
 
 使用方式：
@@ -17,7 +17,7 @@ import plistlib
 import subprocess
 import uuid
 
-VERSION = "v1.6"
+VERSION = "v1.7"
 API_URL = os.environ.get("MEOWLOAD_API_URL", "https://api.meowload.net/openapi/extract/post")
 API_KEY = os.environ.get("MEOWLOAD_API_KEY", "YOUR_MEOWLOAD_API_KEY")
 MOBILE_UA = (
@@ -177,7 +177,7 @@ def build_shortcut_dict():
         "WFInput": var_attachment(action_uuid=u_dict, output_name="result"),
     }))
 
-    # 4. 如果 medias 有任意值 -> 循环内纯本地提取直链 -> 循环外一次性批量下载并存相册
+    # 4. 如果 medias 有任意值 -> 过滤音频并提取直链 -> 循环外一次性批量下载并存相册
     g_ok = uid()
     actions.append(act("is.workflow.actions.conditional", {
         "GroupingIdentifier": g_ok,
@@ -187,15 +187,7 @@ def build_shortcut_dict():
         "WFInput": cond_input(var_attachment(action_uuid=u_medias, output_name="词典值")),
     }))
 
-    # 4.1 统计文件数
-    u_count = uid()
-    actions.append(act("is.workflow.actions.count", {
-        "UUID": u_count,
-        "WFCountType": "Items",
-        "Input": var_attachment(action_uuid=u_medias, output_name="词典值"),
-    }))
-
-    # 4.2 取第一项的 headers.Referer
+    # 4.1 取第一项的 headers.Referer
     u_first_media = uid()
     actions.append(act("is.workflow.actions.getitemfromlist", {
         "UUID": u_first_media,
@@ -219,12 +211,34 @@ def build_shortcut_dict():
         "WFInput": var_attachment(action_uuid=u_headers, output_name="词典值"),
     }))
 
-    # 4.3 纯本地循环提取全部直链（0 网络请求、0 相册操作）
+    # 4.2 纯本地循环：过滤掉 media_type == "audio"（避免抖音背景音乐 MP3 导致存相册异常中止）
     g_loop = uid()
     actions.append(act("is.workflow.actions.repeat.each", {
         "GroupingIdentifier": g_loop,
         "WFControlFlowMode": 0,
         "WFInput": var_attachment(action_uuid=u_medias, output_name="词典值"),
+    }))
+
+    u_mtype = uid()
+    actions.append(act("is.workflow.actions.getvalueforkey", {
+        "UUID": u_mtype,
+        "WFGetDictionaryValueType": "Value",
+        "WFDictionaryKey": "media_type",
+        "WFInput": var_attachment(var_name="Repeat Item"),
+    }))
+
+    g_not_audio = uid()
+    actions.append(act("is.workflow.actions.conditional", {
+        "GroupingIdentifier": g_not_audio,
+        "WFControlFlowMode": 0,
+        "WFCondition": 5,  # Is Not
+        "WFConditionalActionString": "audio",
+        "WFConditionalLegacyComparisonBehavior": True,
+        "WFInput": cond_input(var_attachment(
+            action_uuid=u_mtype,
+            output_name="词典值",
+            coerce_class="WFStringContentItem",
+        )),
     }))
 
     u_res_url = uid()
@@ -284,7 +298,6 @@ def build_shortcut_dict():
         "WFControlFlowMode": 2,
     }))
 
-    # 升级为 https:// 并作为循环体输出供 End Repeat 收集
     u_https = uid()
     actions.append(act("is.workflow.actions.text.replace", {
         "UUID": u_https,
@@ -293,6 +306,12 @@ def build_shortcut_dict():
         "WFReplaceTextCaseSensitive": False,
         "WFReplaceTextRegularExpression": False,
         "WFInput": token_string({"Type": "Variable", "VariableName": "mediaUrl"}),
+    }))
+
+    actions.append(act("is.workflow.actions.conditional", {
+        "UUID": uid(),
+        "GroupingIdentifier": g_not_audio,
+        "WFControlFlowMode": 2,
     }))
 
     u_loop_end = uid()
@@ -307,7 +326,14 @@ def build_shortcut_dict():
         "WFInput": var_attachment(action_uuid=u_loop_end, output_name="重复结果"),
     }))
 
-    # 4.4 循环外一次性批量下载全部视频/图集
+    u_count = uid()
+    actions.append(act("is.workflow.actions.count", {
+        "UUID": u_count,
+        "WFCountType": "Items",
+        "Input": var_attachment(var_name="durl"),
+    }))
+
+    # 4.3 循环外一次性批量下载全部视频/图集
     u_dl = uid()
     actions.append(act("is.workflow.actions.downloadurl", {
         "UUID": u_dl,
@@ -321,13 +347,13 @@ def build_shortcut_dict():
         ]),
     }))
 
-    # 4.5 循环外一次性全部存入系统相册
+    # 4.4 循环外一次性全部存入系统相册
     actions.append(act("is.workflow.actions.savetocameraroll", {
         "UUID": uid(),
         "WFInput": var_attachment(action_uuid=u_dl, output_name="URL的内容"),
     }))
 
-    # 4.6 完成后弹出清爽快捷菜单
+    # 4.5 完成后弹出清爽快捷菜单
     g_menu = uid()
     item_photos = "🖼️ 打开相册查看"
     item_wechat = "📱 去微信搜「万能去水印下载」小程序"
@@ -377,15 +403,13 @@ def build_shortcut_dict():
         "WFLocalOnly": False,
     }))
 
-    u_wx_url = uid()
-    actions.append(act("is.workflow.actions.url", {
-        "UUID": u_wx_url,
-        "WFURLActionURL": "weixin://",
-    }))
-
-    actions.append(act("is.workflow.actions.openurl", {
-        "Show-WFInput": True,
-        "WFInput": var_attachment(action_uuid=u_wx_url, output_name="URL"),
+    actions.append(act("is.workflow.actions.openapp", {
+        "UUID": uid(),
+        "WFAppIdentifier": "com.tencent.xin",
+        "WFSelectedApp": {
+            "BundleIdentifier": "com.tencent.xin",
+            "Name": "微信",
+        },
     }))
 
     actions.append(act("is.workflow.actions.choosefrommenu", {
