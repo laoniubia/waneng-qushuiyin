@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """
-构建并签名《万能去水印下载_v1.7》Apple 快捷指令 (.shortcut)
+构建并签名《万能去水印下载_v1.8》Apple 快捷指令 (.shortcut)
 支持：抖音、小红书、快手、B站、微博、Instagram、X (Twitter)、TikTok、YouTube 等全球主流平台
 
 使用方式：
   MEOWLOAD_API_KEY="你的MeowLoad接口Key" python3 build_shortcut.py
-
-说明：
-- 未设置 MEOWLOAD_API_KEY 时，默认写入占位符 YOUR_MEOWLOAD_API_KEY，
-  导入 iPhone 后可在快捷指令第 1 个「获取 URL 内容」动作的请求头 x-api-key 中手动替换为自己的 Key。
-- 需在 macOS 上运行以调用 Apple 官方 `shortcuts sign --mode anyone` 完成签名。
 """
 
 import os
@@ -17,7 +12,7 @@ import plistlib
 import subprocess
 import uuid
 
-VERSION = "v1.7"
+VERSION = "v1.8"
 API_URL = os.environ.get("MEOWLOAD_API_URL", "https://api.meowload.net/openapi/extract/post")
 API_KEY = os.environ.get("MEOWLOAD_API_KEY", "YOUR_MEOWLOAD_API_KEY")
 MOBILE_UA = (
@@ -177,7 +172,7 @@ def build_shortcut_dict():
         "WFInput": var_attachment(action_uuid=u_dict, output_name="result"),
     }))
 
-    # 4. 如果 medias 有任意值 -> 过滤音频并提取直链 -> 循环外一次性批量下载并存相册
+    # 4. 如果 medias 有任意值 -> 过滤音频并清洗出纯净 URL 列表 -> 智能分流下载并存相册
     g_ok = uid()
     actions.append(act("is.workflow.actions.conditional", {
         "GroupingIdentifier": g_ok,
@@ -211,7 +206,7 @@ def build_shortcut_dict():
         "WFInput": var_attachment(action_uuid=u_headers, output_name="词典值"),
     }))
 
-    # 4.2 纯本地循环：过滤掉 media_type == "audio"（避免抖音背景音乐 MP3 导致存相册异常中止）
+    # 4.2 纯本地循环：跳过 media_type == "audio"，提取所有视频/图片 HTTPS 链接
     g_loop = uid()
     actions.append(act("is.workflow.actions.repeat.each", {
         "GroupingIdentifier": g_loop,
@@ -254,7 +249,6 @@ def build_shortcut_dict():
         "WFInput": var_attachment(action_uuid=u_res_url, output_name="词典值"),
     }))
 
-    # 兜底：若 resource_url 为空，尝试 variants[0].video_url
     g_variant = uid()
     actions.append(act("is.workflow.actions.conditional", {
         "GroupingIdentifier": g_variant,
@@ -321,23 +315,42 @@ def build_shortcut_dict():
         "WFControlFlowMode": 2,
     }))
 
-    actions.append(act("is.workflow.actions.setvariable", {
-        "WFVariableName": "durl",
-        "WFInput": var_attachment(action_uuid=u_loop_end, output_name="重复结果"),
+    # 4.3 用原生 detect.link 清洗重复结果，彻底剔除空项/换行符，得到纯净的 URL 对象列表
+    u_clean_urls = uid()
+    actions.append(act("is.workflow.actions.detect.link", {
+        "UUID": u_clean_urls,
+        "WFInput": token_string({"Type": "ActionOutput", "OutputUUID": u_loop_end, "OutputName": "重复结果"}),
     }))
 
     u_count = uid()
     actions.append(act("is.workflow.actions.count", {
         "UUID": u_count,
         "WFCountType": "Items",
-        "Input": var_attachment(var_name="durl"),
+        "Input": var_attachment(action_uuid=u_clean_urls, output_name="URL"),
     }))
 
-    # 4.3 循环外一次性批量下载全部视频/图集
-    u_dl = uid()
+    # 4.4 智能分流下载：单文件循环外直下，多图集/实况逐个单 URL 下载后统一存相册
+    g_single = uid()
+    actions.append(act("is.workflow.actions.conditional", {
+        "GroupingIdentifier": g_single,
+        "WFControlFlowMode": 0,
+        "WFCondition": 4,  # Is
+        "WFNumberValue": 1,
+        "WFConditionalLegacyComparisonBehavior": True,
+        "WFInput": cond_input(var_attachment(action_uuid=u_count, output_name="数量")),
+    }))
+
+    u_one_url = uid()
+    actions.append(act("is.workflow.actions.getitemfromlist", {
+        "UUID": u_one_url,
+        "WFItemSpecifier": "First Item",
+        "WFInput": var_attachment(action_uuid=u_clean_urls, output_name="URL"),
+    }))
+
+    u_dl_one = uid()
     actions.append(act("is.workflow.actions.downloadurl", {
-        "UUID": u_dl,
-        "WFURL": token_string({"Type": "Variable", "VariableName": "durl"}),
+        "UUID": u_dl_one,
+        "WFURL": token_string({"Type": "ActionOutput", "OutputUUID": u_one_url, "OutputName": "列表中的项目"}),
         "WFHTTPMethod": "GET",
         "Advanced": False,
         "ShowHeaders": True,
@@ -347,10 +360,52 @@ def build_shortcut_dict():
         ]),
     }))
 
-    # 4.4 循环外一次性全部存入系统相册
     actions.append(act("is.workflow.actions.savetocameraroll", {
         "UUID": uid(),
-        "WFInput": var_attachment(action_uuid=u_dl, output_name="URL的内容"),
+        "WFInput": var_attachment(action_uuid=u_dl_one, output_name="URL的内容"),
+    }))
+
+    actions.append(act("is.workflow.actions.conditional", {
+        "GroupingIdentifier": g_single,
+        "WFControlFlowMode": 1,
+    }))
+
+    g_dl_loop = uid()
+    actions.append(act("is.workflow.actions.repeat.each", {
+        "GroupingIdentifier": g_dl_loop,
+        "WFControlFlowMode": 0,
+        "WFInput": var_attachment(action_uuid=u_clean_urls, output_name="URL"),
+    }))
+
+    u_dl_item = uid()
+    actions.append(act("is.workflow.actions.downloadurl", {
+        "UUID": u_dl_item,
+        "WFURL": token_string({"Type": "Variable", "VariableName": "Repeat Item"}),
+        "WFHTTPMethod": "GET",
+        "Advanced": False,
+        "ShowHeaders": True,
+        "WFHTTPHeaders": dict_field_value([
+            ("Referer", token_string({"Type": "ActionOutput", "OutputUUID": u_ref, "OutputName": "词典值"})),
+            ("User-Agent", MOBILE_UA),
+        ]),
+    }))
+
+    u_dl_loop_end = uid()
+    actions.append(act("is.workflow.actions.repeat.each", {
+        "UUID": u_dl_loop_end,
+        "GroupingIdentifier": g_dl_loop,
+        "WFControlFlowMode": 2,
+    }))
+
+    actions.append(act("is.workflow.actions.savetocameraroll", {
+        "UUID": uid(),
+        "WFInput": var_attachment(action_uuid=u_dl_loop_end, output_name="重复结果"),
+    }))
+
+    actions.append(act("is.workflow.actions.conditional", {
+        "UUID": uid(),
+        "GroupingIdentifier": g_single,
+        "WFControlFlowMode": 2,
     }))
 
     # 4.5 完成后弹出清爽快捷菜单
